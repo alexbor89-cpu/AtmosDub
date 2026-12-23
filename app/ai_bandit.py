@@ -5,8 +5,7 @@ BANDIT_UV = os.path.join(BANDIT_DIR, "uv", "uv.exe" if IS_WIN else "uv")
 BANDIT_VENV = os.path.join(BANDIT_DIR, "venv")
 BANDIT_MSST = os.path.join(BANDIT_DIR, "msst")
 BANDIT_WORK = os.path.join(BANDIT_DIR, "work")
-UV_URL = "https://github.com/astral-sh/uv/releases/latest/download/" + \
-    ("uv-x86_64-pc-windows-msvc.zip" if IS_WIN else "uv-x86_64-unknown-linux-gnu.tar.gz")
+UV_URL = UV_SELF_URL
 MSST_COMMIT = "2372edbaf05ab34edf3e489f9bc046ab2cc6e047"
 MSST_URL = "https://codeload.github.com/ZFTurbo/Music-Source-Separation-Training/zip/" + MSST_COMMIT
 DBS_URL = "https://codeload.github.com/JusperLee/Dynamic-Band-Splitting/zip/refs/heads/main"
@@ -27,11 +26,18 @@ _AMD_WHL_STABLE = "https://stable.repo.amd.com/rocm/whl-next/"
 _AMD_WHL_NIGHTLY = "https://nightly.repo.amd.com/rocm/whl-next/"
 _AMD_WHL_FAMILY = "https://rocm.nightlies.amd.com/v2-staging/{}-dgpu/"
 _ROCM_OLD_FAMILIES = {"gfx103": "gfx103X", "gfx101": "gfx101X"}
+_ROCM_DEVICE_GFX = {"gfx1100", "gfx1101", "gfx1102", "gfx1103",
+                    "gfx1150", "gfx1151", "gfx1152", "gfx1153",
+                    "gfx1200", "gfx1201"}
 
 
 def _amd_rdna34(gl):
+    return bool(_amd_rdna34_gfx(gl, known=False))
+
+
+def _amd_rdna34_gfx(gl, known=True):
     d_ = [g_ for g_ in gl if g_ not in _AMD_APU_GFX] or list(gl)
-    return any(re.fullmatch(r"gfx1[12]\w+", g_) for g_ in d_)
+    return [g_ for g_ in dict.fromkeys(d_) if re.fullmatch(r"gfx1[12]\w+", g_) and (not known or g_ in _ROCM_DEVICE_GFX)]
 
 
 def rocm_plans():
@@ -41,8 +47,15 @@ def rocm_plans():
         gl_ = [g_.split(":")[0].strip().lower() for g_ in (amd_gfx_list() or [])]
     except Exception:
         gl_ = []
-    if not gl_ or _amd_rdna34(gl_):
+    if not gl_:
         return ROCM_PLANS
+    if _amd_rdna34(gl_):
+        new_ = _amd_rdna34_gfx(gl_)
+        if not new_:
+            return ROCM_PLANS
+        ext_ = "torch[" + ",".join("device-" + g_ for g_ in new_) + "]"
+        return [("ROCm (AMD, новейшая, " + ", ".join(new_) + ")", [ext_], _AMD_WHL_STABLE),
+                ("ROCm (AMD, multi-arch, " + ", ".join(new_) + ")", [ext_], _AMD_WHL_MULTI)] + ROCM_PLANS
     old_ = [g_ for g_ in dict.fromkeys(gl_) if g_[:6] in _ROCM_OLD_FAMILIES]
     if not old_:
         return ROCM_PLANS
@@ -55,13 +68,20 @@ def rocm_plans():
     return plans_
 
 
-GPU_PLANS_REV = {"nvidia": 1, "amd": 1, "amd_rdna12": 2, "amd_zluda": 3, "intel": 1}
+GPU_PLANS_REV = {"nvidia": 1, "amd": 1, "amd_rdna12": 2, "amd_rdna34": 2, "amd_zluda": 3, "intel": 1}
+
+
+def _amd_plans_key():
+    p_ = rocm_plans()
+    if p_ is ROCM_PLANS:
+        return "amd"
+    return "amd_rdna34" if ROCM_PLANS[0] in p_ else "amd_rdna12"
 
 
 def gpu_plans_rev():
     r_ = GPU_PLANS_REV["nvidia"] if has_nvidia() else 0
     if has_amd():
-        r_ = max(r_, GPU_PLANS_REV["amd_rdna12" if rocm_plans() is not ROCM_PLANS else "amd"])
+        r_ = max(r_, GPU_PLANS_REV[_amd_plans_key()])
         if zluda_applicable() and hip_sdk_find():
             r_ = max(r_, GPU_PLANS_REV["amd_zluda"])
     if has_intel():
@@ -1571,13 +1591,93 @@ def _torch_pin(pk, ver):
     return [p_ + "==" + ver if re.fullmatch(r"torch(\[[\w,-]+\])?", p_) else p_ for p_ in pk]
 
 
-def _torch_constraint(ti, pins=None):
+AI_PKG_LOCK = dict(s_.split("==") for s_ in """
+    absl-py==2.5.1 accelerate==1.16.0 aiohappyeyeballs==2.7.1 aiohttp==3.14.5 aiosignal==1.4.0
+    annotated-types==0.8.0 antlr4-python3-runtime==4.9.3 asteroid==0.7.0 asteroid-filterbanks==0.4.0 attrs==26.1.0
+    audiomentations==0.24.0 audioread==3.1.0 auraloss==0.4.0 beartype==0.14.1 cached-property==2.0.1 cffi==2.1.1
+    charset-normalizer==3.5.2 click==8.5.1 cloudpickle==3.1.3 contourpy==1.4.0 cycler==0.12.1 decorator==5.3.2
+    demucs==4.0.0 dora-search==0.1.13 efficientnet-pytorch==0.7.1 einops==0.8.1 filelock==4.2.4 fonttools==4.68.0
+    frozenlist==1.8.0 fsspec==2026.9.0 hf-xet==1.8.0 huggingface-hub==0.36.2 hyper-connections==0.1.11 idna==3.20
+    jinja2==3.1.6 joblib==1.6.0 julius==0.2.8 keyboard==0.13.5 kiwisolver==1.5.1 lameenc==1.9.0 librosa==0.9.2
+    lightning-utilities==0.15.3 llvmlite==0.50.0 loralib==0.1.2 markupsafe==3.0.3 matplotlib==3.11.2
+    mir-eval==0.8.2 ml-collections==1.1.0 moises-light==0.1.5 mpmath==1.3.0 multidict==7.2.1 munch==4.0.0
+    narwhals==2.29.0 networkx==3.7 numba==0.68.1 numpy==2.5.5 omegaconf==2.2.3 openunmix==1.3.0 packaging==26.3
+    pandas==3.1.1 pb-bss-eval==0.0.2 pedalboard==0.8.9 pillow==13.0.0 platformdirs==4.14.8 pooch==1.9.0
+    pretrainedmodels==0.7.4 primepy==1.3 prodigyopt==1.1.2 propcache==0.5.4 psutil==7.2.2 pycparser==3.12
+    pydantic==2.14.4 pydantic-core==2.50.5 pyparsing==3.3.3 pystoi==0.4.1 python-dateutil==4.0.0
+    pytorch-lightning==2.6.6 pytorch-ranger==0.1.1 pyyaml==6.0.4 regex==2026.11.19 requests==2.34.2 resampy==0.4.3
+    retrying==1.4.2 rotary-embedding-torch==0.3.5 safetensors==0.8.0 scikit-learn==1.9.1 scipy==1.18.1
+    segmentation-models-pytorch==0.3.3 soundfile==0.14.0 spafe==0.3.2 submitit==1.5.4 sympy==1.14.0
+    threadpoolctl==3.8.0 tokenizers==0.15.2 torch-audiomentations==0.12.0 torch-l1-snr==0.2.1 torch-log-wmse==1.1.0
+    torch-optimizer==0.1.0 torch-pitch-shift==1.2.5 torch-stoi==0.2.3 torchmetrics==0.11.4 tqdm==4.70.1
+    transformers==4.35.2 treetable==0.2.6 typing-extensions==4.16.0 typing-inspection==0.4.5 tzdata==2026.6
+    urllib3==2.8.0 yarl==1.25.1
+""".split())
+
+
+def _pep503(n):
+    return re.sub(r"[-_.]+", "-", n.strip()).lower()
+
+
+def _ver_tuple(v):
+    return tuple(int(x_) for x_ in re.findall(r"\d+", v.split("+")[0]))
+
+
+def _ver_fits(ver, spec):
+    for cl_ in spec.split(","):
+        cl_ = cl_.strip()
+        if not cl_:
+            continue
+        m_ = re.fullmatch(r"(===|==|~=|>=|<=|!=|>|<)\s*([\w.*+!-]+)", cl_)
+        if not m_:
+            return False
+        op_, w_ = m_.groups()
+        v_, t_ = _ver_tuple(ver), _ver_tuple(w_.rstrip(".*"))
+        if not t_:
+            return False
+        k_ = len(t_)
+        n_ = max(len(v_), k_)
+        v_, t_ = v_ + (0,) * (n_ - len(v_)), t_ + (0,) * (n_ - k_)
+        if op_ in ("==", "===", "!="):
+            eq_ = v_[:k_] == t_[:k_] if w_.endswith(".*") else v_ == t_
+            ok_ = eq_ if op_ != "!=" else not eq_
+        elif op_ == "~=":
+            ok_ = v_ >= t_ and v_[:k_ - 1] == t_[:k_ - 1]
+        else:
+            ok_ = {">=": v_ >= t_, "<=": v_ <= t_, ">": v_ > t_, "<": v_ < t_}[op_]
+        if not ok_:
+            return False
+    return True
+
+
+def _lock_pins(lines=(), have=None):
+    pins_ = dict(AI_PKG_LOCK)
+    pins_.update(have or {})
+    for s_ in lines:
+        s0_ = s_.split(";")[0].strip()
+        n_ = _pep503(re.split(r"[<>=~!\[; @]", s0_)[0])
+        spec_ = re.sub(r"^[\w.-]+(\[[^\]]*\])?", "", s0_).strip()
+        if n_ in pins_ and spec_ and not _ver_fits(pins_[n_], spec_):
+            pins_.pop(n_)
+    return pins_
+
+
+_NO_SOLUTION_RE = r"No solution found|unsatisfiable"
+
+
+def _lock_have(py, R, start=None):
+    now_ = _installed_versions(py, R, tuple(AI_PKG_LOCK))
+    return {k: v for k, v in now_.items() if not (start and start.get(k) == v)}
+
+
+def _torch_constraint(ti, pins=None, fname=None):
     ver_ = (ti[0] if ti else "").split("+")[0]
     if not ver_:
         return []
-    cfl_ = os.path.join(BANDIT_DIR, "constraints-atmosdub-fix.txt" if pins else "constraints-atmosdub.txt")
+    cfl_ = os.path.join(BANDIT_DIR, fname or ("constraints-atmosdub-fix.txt" if pins else "constraints-atmosdub.txt"))
     with open(cfl_, "w", encoding="utf-8") as f:
-        f.write(f"torch=={ver_}\n" + "".join(f"{k}=={v}\n" for k, v in sorted((pins or {}).items())))
+        f.write(f"torch=={ver_}\n" + "".join(f"{k}=={v}\n" for k, v in sorted((pins or {}).items())
+                                            if _pep503(k) not in _NO_AUTO_PKGS))
     return ["-c", cfl_]
 
 
@@ -1701,7 +1801,7 @@ def bandit_import_check(mid, R, log, ti=None, fix=False, cached=False):
         if cached and (st_.get("imports_ok") or {}).get(mid) == key_:
             return ""
         tried, err = set(), ""
-        cst_ = None
+        cst0_ = None
         for _ in range(12):
             R.check()
             code, o = R.run([py, "-c", _IMPORT_CHECK_SRC, d_] + mods, cwd=d_, quiet=True, idle_timeout=600)
@@ -1730,21 +1830,29 @@ def bandit_import_check(mid, R, log, ti=None, fix=False, cached=False):
                        _ROW_HINT + " (нужен интернет)")
                 break
             tried.add(pkg_)
-            if cst_ is None:
+            if cst0_ is None:
                 if not ti:
                     ti = bandit_torch_info(R)
                 if not ti and _bstate().get("torch"):
                     ti = (_bstate()["torch"], False, "")
-                cst_ = _torch_constraint(ti, _installed_versions(py, R)) if ti else []
+                cst0_ = _torch_constraint(ti, _installed_versions(py, R), "constraints-atmosdub-fix-torch.txt") \
+                    if ti else []
+            cst_ = _torch_constraint(ti, _lock_pins((pkg_,), _lock_have(py, R))) if ti else []
             if not cst_:
                 err = (f"{nm}: в окружении ИИ нет пакета Python «{show_}», а PyTorch не отвечает — модель "
                        f"пропускается; {_ROW_HINT}")
                 break
             log(f"  {nm}: не хватает пакета {show_} — ставлю")
             c2, o2 = R.run([BANDIT_UV, "pip", "install", "--python", py, pkg_] + cst_, quiet=True)
+            if c2 != 0 and re.search(_NO_SOLUTION_RE, o2 or ""):
+                log(f"  {nm}: {show_}: проверенная версия не встала — ставлю новейшую")
+                c2, o2 = R.run([BANDIT_UV, "pip", "install", "--python", py, pkg_] + cst0_, quiet=True)
             if c2 != 0:
                 log(f"  {nm}: {show_} целиком не встал — ставлю без зависимостей")
                 c2, o2 = R.run([BANDIT_UV, "pip", "install", "--python", py, "--no-deps", pkg_] + cst_, quiet=True)
+                if c2 != 0 and re.search(_NO_SOLUTION_RE, o2 or ""):
+                    c2, o2 = R.run([BANDIT_UV, "pip", "install", "--python", py, "--no-deps", pkg_] + cst0_,
+                                   quiet=True)
             if c2 != 0:
                 tail_ = [ln_.strip() for ln_ in (o2 or "").splitlines() if ln_.strip()][-1:]
                 err = (f"{nm}: в окружении ИИ нет пакета Python «{show_}» — модель пропускается. Установить его не "
@@ -1816,19 +1924,12 @@ def _bandit_install(mid, progress, log, R, retry_gpu=False, update=False, fix_im
     _TI_CACHE.clear()
     if retry_gpu:
         _zl_off_reset()
+    _uv_restore_old(BANDIT_UV)
     if not os.path.isfile(BANDIT_UV):
         progress(0.02, "скачиваю установщик uv")
-        arc = os.path.join(BANDIT_DIR, "uv.zip" if IS_WIN else "uv.tar.gz")
-        http_download(UV_URL, arc, lambda f: progress(0.02 + 0.03 * f, "скачиваю uv"), log, "uv (Astral)")
-        _unzip(arc, os.path.dirname(BANDIT_UV))
-        if not os.path.isfile(BANDIT_UV):
-            found = _find_file(os.path.dirname(BANDIT_UV), names=("uv.exe", "uv"))
-            if found:
-                shutil.move(found, BANDIT_UV)
-        if not os.path.isfile(BANDIT_UV):
-            raise RuntimeError("uv не найден после распаковки")
-        if not IS_WIN:
-            os.chmod(BANDIT_UV, 0o755)
+        uv_fetch(BANDIT_UV, log, lambda f: progress(0.02 + 0.03 * f, "скачиваю uv"))
+    else:
+        uv_pinned(BANDIT_UV, log, lambda f: progress(0.02 + 0.03 * f, "заменяю uv"))
     R.check()
     moved_ = msst_pin_moved()
     if moved_ or not bandit_inference():
@@ -1857,7 +1958,8 @@ def _bandit_install(mid, progress, log, R, retry_gpu=False, update=False, fix_im
                 os.remove(os.path.join(BANDIT_DIR, f_))
             except Exception:
                 pass
-    if not bandit_python():
+    fresh_ = not bandit_python()
+    if fresh_:
         progress(0.11, "ставлю Python 3.12 для ИИ")
         code, o = R.run([BANDIT_UV, "venv", "--python", "3.12", BANDIT_VENV])
         if code != 0 or not bandit_python():
@@ -1889,7 +1991,7 @@ def _bandit_install(mid, progress, log, R, retry_gpu=False, update=False, fix_im
         _cpu_mark_write(cpu_mark, max(rev_, _cpu_mark_rev(cpu_mark)))
     if ti and want_cuda and not ti[1] and not retry_gpu and fix_imports and _cpu_mark_rev(cpu_mark) < rev_:
         zl_only_ = has_amd() and not has_nvidia() and _cpu_mark_rev(cpu_mark) >= \
-            GPU_PLANS_REV["amd_rdna12" if rocm_plans() is not ROCM_PLANS else "amd"]
+            GPU_PLANS_REV[_amd_plans_key()]
         log("  PyTorch сейчас считает на процессоре, а для этой видеокарты в программе появились новые сборки — "
             + ("один раз пробуется PyTorch через ZLUDA (≈3 ГБ); не заработает" if zl_only_ else
                "они пробуются один раз, по очереди (несколько сборок по 2–4 ГБ); не заработают")
@@ -1906,6 +2008,8 @@ def _bandit_install(mid, progress, log, R, retry_gpu=False, update=False, fix_im
         plans += rocm_plans() if has_amd() and not (zl_only_ or zluda_only) else []
         plans += zluda_plans(log)
         zl_tried_ = set()
+        rocm_names_ = {p_[0] for p_ in rocm_plans()} if has_amd() else set()
+        rocm_tried_, rocm_same_ = set(), {}
         touched_ = False
         plans.append(("cpu", ["torch"], "https://download.pytorch.org/whl/cpu"))
         passes_ = [(rec_, plans), ("", plans)] if rec_ else [("", plans)]
@@ -1944,6 +2048,15 @@ def _bandit_install(mid, progress, log, R, retry_gpu=False, update=False, fix_im
                     zl_tried_.add(ix)
                 elif IS_WIN:
                     zluda_env(on=False)
+                rocm_ = ix in rocm_names_
+                if rocm_:
+                    if (tuple(pk), url) in rocm_tried_:
+                        log(f"  {ix}: эта сборка в этой установке уже пробовалась — не повторяю")
+                        continue
+                    if pk0 == ["torch[device-all]"] and url in rocm_same_:
+                        log(f"  {ix}: device-all с того же адреса пропускаю: библиотеки для {rocm_same_[url]} те же")
+                        continue
+                    rocm_tried_.add((tuple(pk), url))
                 reused_ = zl_ and zluda_torch_ready()
                 if reused_:
                     log(f"  PyTorch {ZLUDA_TORCH}+cu118 для ZLUDA уже стоит — заново не скачивается")
@@ -2000,6 +2113,9 @@ def _bandit_install(mid, progress, log, R, retry_gpu=False, update=False, fix_im
                         done = True
                         break
                 if code == 0:
+                    m_ = re.fullmatch(r"torch\[((?:device-gfx\w+,?)+)\]", pk0[0]) if rocm_ and len(pk0) == 1 else None
+                    if m_ and ti and not ti[1]:
+                        rocm_same_[url] = m_.group(1).replace("device-", "").replace(",", ", ")
                     if zl_:
                         log("  PyTorch через ZLUDA на видеокарте не заработал — следующая попытка")
                     else:
@@ -2040,18 +2156,29 @@ def _bandit_install(mid, progress, log, R, retry_gpu=False, update=False, fix_im
         flt = os.path.join(BANDIT_DIR, "requirements-atmosdub.txt")
         with open(flt, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
-        cst_ = _torch_constraint(ti)
+        start_ = _installed_versions(py, R, tuple(AI_PKG_LOCK)) if fresh_ else None
+        cst_ = _torch_constraint(ti, _lock_pins(lines, _lock_have(py, R, start_)), "constraints-atmosdub.txt")
+        cst0_ = _torch_constraint(ti, None, "constraints-atmosdub-torch.txt")
         code, o = R.run([BANDIT_UV, "pip", "install", "--python", py, "-r", flt] + cst_)
+        if code != 0 and cst0_ != cst_ and re.search(_NO_SOLUTION_RE, o or ""):
+            log("  проверенные версии пакетов не сошлись с требованиями MSST — ставлю новейшие")
+            code, o = R.run([BANDIT_UV, "pip", "install", "--python", py, "-r", flt] + cst0_)
         if code != 0:
             log("  одновременно не установились — установка по одному, необязательные пропускаются")
             bad = []
             for i, s in enumerate(lines):
                 R.check()
                 progress(0.55 + 0.25 * i / max(1, len(lines)), f"пакет {s}")
+                if cst0_:
+                    cst_ = _torch_constraint(ti, _lock_pins(lines, _lock_have(py, R, start_)),
+                                             "constraints-atmosdub.txt")
                 c2, o2 = R.run([BANDIT_UV, "pip", "install", "--python", py, s] + cst_, quiet=True)
+                name = re.split(r"[<>=~!\[; ]", s)[0]
+                if c2 != 0 and cst0_ != cst_ and re.search(_NO_SOLUTION_RE, o2 or ""):
+                    log(f"  {name}: проверенная версия не встала — ставлю новейшую")
+                    c2, o2 = R.run([BANDIT_UV, "pip", "install", "--python", py, s] + cst0_, quiet=True)
                 if c2 != 0:
-                    name = re.split(r"[<>=~!\[; ]", s)[0]
-                    c3, o3 = R.run([BANDIT_UV, "pip", "install", "--python", py, name] + cst_, quiet=True)
+                    c3, o3 = R.run([BANDIT_UV, "pip", "install", "--python", py, name] + cst0_, quiet=True)
                     if c3 != 0:
                         bad.append(s)
             if bad:

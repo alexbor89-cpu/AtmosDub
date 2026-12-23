@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 
 APP = "AtmosDub"
-VERSION = "1.52.1"
-VERSION_LABEL = "1.52.1"
+VERSION = "1.52.2"
+VERSION_LABEL = "1.52.2"
 AI_BETA = True
 AI_BETA_MODELS = ("kim",)
 
@@ -88,7 +88,23 @@ le_roots_install()
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.join(HERE, "tools")
 LIB = os.path.join(HERE, "lib")
+OWN_PY_DIR = os.path.join(TOOLS, "python")
+
+
+def own_py_running(exe=None):
+    if os.name != "nt":
+        return False
+    try:
+        d_ = os.path.normcase(os.path.realpath(OWN_PY_DIR)) + os.sep
+        return os.path.normcase(os.path.realpath(exe or sys.executable)).startswith(d_)
+    except Exception:
+        return False
+
+
+if own_py_running():
+    LIB = os.path.join(LIB, "cp%d%d" % tuple(sys.version_info[:2]))
 SETTINGS = os.path.join(HERE, "settings.json")
+SETTINGS_MAIN = SETTINGS
 TEST_MODE = False
 LIB_NEW = LIB + "_new"
 if os.path.isdir(LIB_NEW):
@@ -327,43 +343,157 @@ def python_console():
     return exe
 
 
-UV_SELF_URL = "https://github.com/astral-sh/uv/releases/latest/download/" + \
-    ("uv-x86_64-pc-windows-msvc.zip" if IS_WIN else "uv-x86_64-unknown-linux-gnu.tar.gz")
+UV_VER = "0.13.17"
+UV_BAD_FROM = (0, 14, 0)
+UV_SHA256_ALL = {
+    "uv-x86_64-pc-windows-msvc.zip": "36f0b1614657755db8782842a627bc56f293a6275cfc5d14fa2d62b215646a55",
+    "uv-x86_64-unknown-linux-gnu.tar.gz": "aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c",
+}
+UV_FILE = "uv-x86_64-pc-windows-msvc.zip" if IS_WIN else "uv-x86_64-unknown-linux-gnu.tar.gz"
+UV_SHA256 = UV_SHA256_ALL[UV_FILE]
+UV_BASE_URL = "https://github.com/astral-sh/uv/releases/download/" + UV_VER + "/"
+UV_SELF_URL = UV_BASE_URL + UV_FILE
+_UV_CHECKED = {}
+_UV_LOCK = threading.RLock()
+
+
+def uv_ver_tuple(text):
+    m = re.search(r"\buv\s+(\d+)\.(\d+)(?:\.(\d+))?", text or "")
+    if not m:
+        return None
+    return tuple(int(x or 0) for x in m.groups())
+
+
+def uv_version(uv):
+    try:
+        r = subprocess.run([uv, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=NOWIN,
+                           timeout=120)
+        if r.returncode:
+            return None
+        return uv_ver_tuple(r.stdout.decode("utf-8", "replace"))
+    except Exception:
+        return None
+
+
+def _uv_restore_old(uv):
+    try:
+        if uv and not os.path.isfile(uv) and os.path.isfile(uv + ".old"):
+            os.replace(uv + ".old", uv)
+    except OSError:
+        pass
+
+
+def uv_fetch(dst, log=None, progress=None):
+    import hashlib, tarfile, zipfile
+    log_ = log or (lambda *a: None)
+    d_ = os.path.dirname(os.path.abspath(dst))
+    with _UV_LOCK:
+        os.makedirs(d_, exist_ok=True)
+        tmp_d = tempfile.mkdtemp(prefix="uv-" + UV_VER + "-", dir=d_)
+        try:
+            arc = os.path.join(tmp_d, UV_FILE)
+            if "http_download" in globals():
+                http_download(UV_SELF_URL, arc, progress or (lambda f: None), log_, "uv " + UV_VER + " (Astral)")
+            else:
+                import urllib.request
+                log_("Скачиваю установщик пакетов uv " + UV_VER + " (Astral)…")
+                with urllib.request.urlopen(urllib.request.Request(UV_SELF_URL, headers={"User-Agent": "AtmosDub"}),
+                                            timeout=60) as r, open(arc, "wb") as f:
+                    shutil.copyfileobj(r, f)
+            h_ = hashlib.sha256()
+            with open(arc, "rb") as f:
+                for b in iter(lambda: f.read(1 << 20), b""):
+                    h_.update(b)
+            if h_.hexdigest().lower() != UV_SHA256:
+                raise RuntimeError(f"uv {UV_VER}: отпечаток архива не совпал (sha256 {h_.hexdigest()}, ожидался "
+                                   f"{UV_SHA256}) — архив не ставится")
+            x_d = os.path.join(tmp_d, "x")
+            if IS_WIN:
+                with zipfile.ZipFile(arc) as z:
+                    z.extractall(x_d)
+            else:
+                with tarfile.open(arc) as t:
+                    try:
+                        t.extractall(x_d, filter="data")
+                    except TypeError:
+                        t.extractall(x_d)
+            got = {}
+            for dp, _, fs in os.walk(x_d):
+                for f in fs:
+                    if f in ("uv" + EXE, "uvx" + EXE, "uvw" + EXE):
+                        got[f] = os.path.join(dp, f)
+            new_ = got.get("uv" + EXE)
+            if not new_:
+                raise RuntimeError(f"в архиве uv {UV_VER} нет uv{EXE}")
+            if not IS_WIN:
+                for f_ in got.values():
+                    os.chmod(f_, 0o755)
+            nv = uv_version(new_)
+            if not nv or nv >= UV_BAD_FROM:
+                raise RuntimeError(f"скачанный uv {UV_VER} не запускается" if not nv else
+                                   f"скачался uv {'.'.join(map(str, nv))}, а не {UV_VER}")
+            old = dst + ".old"
+            had = os.path.isfile(dst)
+            if had:
+                os.replace(dst, old)
+            try:
+                os.replace(new_, dst)
+            except OSError:
+                if had:
+                    os.replace(old, dst)
+                raise
+            for f, src_ in got.items():
+                if f != "uv" + EXE:
+                    try:
+                        os.replace(src_, os.path.join(os.path.dirname(dst), f))
+                    except OSError:
+                        pass
+            if had:
+                try:
+                    os.remove(old)
+                except OSError:
+                    pass
+            _UV_CHECKED[os.path.normcase(os.path.abspath(dst))] = 1
+            return dst
+        finally:
+            shutil.rmtree(tmp_d, ignore_errors=True)
+
+
+def uv_pinned(uv, log=None, progress=None):
+    _uv_restore_old(uv)
+    if not uv or not os.path.isfile(uv):
+        return uv
+    key = os.path.normcase(os.path.abspath(uv))
+    with _UV_LOCK:
+        if key in _UV_CHECKED:
+            return uv
+        _UV_CHECKED[key] = 1
+        ver = uv_version(uv)
+        if not ver or ver < UV_BAD_FROM:
+            return uv
+        log_ = log or (lambda *a: None)
+        vs = ".".join(map(str, ver))
+        log_(f"uv {vs} не ставит пакеты AMD ROCm — заменяю на {UV_VER}")
+        try:
+            uv_fetch(uv, log, progress)
+        except Exception as ex:
+            log_(f"  ! uv {UV_VER} не поставился ({ex}) — остаётся прежний {vs}; PyTorch ROCm для AMD с ним не встанет")
+            return uv
+        log_(f"  ✓ uv {UV_VER} на месте")
+        try:
+            act_log("uv", f"{vs} → {UV_VER}: {uv}")
+        except Exception:
+            pass
+        return uv
 
 
 def _uv_for_pip(log=None):
     for p_ in (globals().get("BANDIT_UV"), os.path.join(TOOLS, "uv", "uv" + EXE)):
+        _uv_restore_old(p_)
         if p_ and os.path.isfile(p_):
-            return p_
+            return uv_pinned(p_, log)
     try:
-        import urllib.request, tarfile, zipfile
-        d_ = os.path.join(TOOLS, "uv")
-        os.makedirs(d_, exist_ok=True)
-        arc = os.path.join(d_, "uv.zip" if IS_WIN else "uv.tar.gz")
-        if log:
-            log("Скачиваю установщик пакетов uv (Astral)…")
-        with urllib.request.urlopen(urllib.request.Request(UV_SELF_URL, headers={"User-Agent": "AtmosDub"}),
-                                    timeout=60) as r, open(arc, "wb") as f:
-            shutil.copyfileobj(r, f)
-        if IS_WIN:
-            with zipfile.ZipFile(arc) as z:
-                z.extractall(d_)
-        else:
-            with tarfile.open(arc) as t:
-                try:
-                    t.extractall(d_, filter="data")
-                except TypeError:
-                    t.extractall(d_)
-        os.remove(arc)
-        for dp, _, fs in os.walk(d_):
-            if "uv" + EXE in fs:
-                src_ = os.path.join(dp, "uv" + EXE)
-                dst_ = os.path.join(d_, "uv" + EXE)
-                if src_ != dst_:
-                    shutil.move(src_, dst_)
-                if not IS_WIN:
-                    os.chmod(dst_, 0o755)
-                return dst_
+        return uv_fetch(os.path.join(TOOLS, "uv", "uv" + EXE), log)
     except Exception as ex:
         if log:
             log(f"uv не скачался: {ex}")
@@ -407,6 +537,472 @@ def pip_target(pkgs, no_deps=False, upgrade=False, log=None, target=None):
         pass
     importlib.invalidate_caches()
     return rc, out[-1500:]
+
+
+OWN_PY_SIZE = ("скачать ~25 МБ Python, ~15 МБ пакетов и ~16 МБ установщика uv, если его ещё нет, — на диске ~60 МБ "
+               "Python, ~40 МБ пакетов и ~34 МБ uv")
+OWN_PY_VER = "3.12.16"
+OWN_PY_TRIES = 3
+OWN_PY_RETRY_H = 12
+OWN_PY_NET_RE = (r"failed to download|error sending request|connection|connect error|timed? ?out|dns|failed to "
+                 r"resolve|network|tls|certificate|proxy|urlopen error|скачался не целиком|"
+                 r"os error (10051|10053|10054|10060|10061|11001|11004)")
+OWN_PY_LOCK_H = 6
+OWN_PY_UV_DROP = ("UV_PYTHON_INSTALL_DIR", "UV_PYTHON_BIN_DIR", "UV_PYTHON_DOWNLOADS_JSON_URL", "UV_PYTHON_INSTALL_MIRROR",
+                  "UV_PYTHON_DOWNLOADS", "UV_OFFLINE", "UV_DEFAULT_INDEX", "UV_EXTRA_INDEX_URL", "UV_CONSTRAINT",
+                  "UV_OVERRIDE", "UV_EXCLUDE", "UV_MANAGED_PYTHON", "UV_NO_MANAGED_PYTHON", "UV_PREVIEW")
+OWN_PY_UV_DROP_PREFIX = ("UV_INDEX", "UV_NO_BINARY")
+OWN_PY_KNOWN_PKGS = ("numpy", "uiautomation", "comtypes", "ctranslate2", "libtorrent", "libtorrent-windows-dll", "py7zr")
+OWN_PY_CHECK = ("import sys, ssl, lzma, bz2, zlib, sqlite3, ctypes, json, hashlib, tkinter\n"
+                "r = tkinter.Tk(); r.withdraw(); r.destroy()\n"
+                "print('OWNPY', sys.version.split()[0])\n")
+
+
+def own_py_bin(d, gui=False):
+    if IS_WIN:
+        return os.path.join(d, "pythonw.exe" if gui else "python.exe")
+    return os.path.join(d, "bin", "python3")
+
+
+def own_py_current():
+    try:
+        with open(os.path.join(OWN_PY_DIR, "current.txt"), encoding="utf-8") as f_:
+            v_ = f_.read().strip()
+    except Exception:
+        return None
+    if not re.fullmatch(r"3\.\d+\.\d+", v_) or not os.path.isfile(own_py_bin(os.path.join(OWN_PY_DIR, v_))):
+        return None
+    return v_
+
+
+def own_py_lib(ver):
+    return os.path.join(HERE, "lib", "cp" + "".join(ver.split(".")[:2]))
+
+
+def own_py_dev():
+    return any(os.path.exists(os.path.join(HERE, n_)) for n_ in (".git", "ПРОЕКТ.md"))
+
+
+def own_py_state(new=None):
+    p_ = os.path.join(OWN_PY_DIR, "state.json")
+    if new is None:
+        try:
+            with open(p_, encoding="utf-8") as f_:
+                d_ = json.load(f_)
+            return d_ if isinstance(d_, dict) else {}
+        except Exception:
+            return {}
+    try:
+        os.makedirs(OWN_PY_DIR, exist_ok=True)
+        with open(p_ + ".tmp", "w", encoding="utf-8") as f_:
+            json.dump(new, f_)
+        os.replace(p_ + ".tmp", p_)
+    except Exception:
+        pass
+    return new
+
+
+def own_py_packages():
+    from importlib import metadata as md
+    norm = lambda n_: re.sub(r"[-_.]+", "-", (n_ or "").strip()).lower()
+    out = ["numpy"]
+    base_ = os.path.join(HERE, "lib")
+    try:
+        for d_ in md.distributions(path=[base_]):
+            out.append(norm(d_.metadata.get("Name")))
+    except Exception:
+        pass
+    try:
+        have = {norm(d_.metadata.get("Name")) for d_ in md.distributions(path=[p_ for p_ in sys.path if p_])}
+        out += [n_ for n_ in OWN_PY_KNOWN_PKGS if n_ in have]
+    except Exception:
+        pass
+    seen, res = set(), []
+    for n_ in out:
+        if n_ and n_ not in seen and re.fullmatch(r"[a-z0-9][a-z0-9-]*", n_):
+            seen.add(n_)
+            res.append(n_)
+    return res
+
+
+def own_py_env():
+    env = dict(os.environ)
+    for k_ in ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONEXECUTABLE", "PYTHONUSERBASE", "TCL_LIBRARY",
+               "TK_LIBRARY", "__PYVENV_LAUNCHER__", "VIRTUAL_ENV", "CONDA_PREFIX") + OWN_PY_UV_DROP:
+        env.pop(k_, None)
+    for k_ in [k_ for k_ in env if k_.upper().startswith(OWN_PY_UV_DROP_PREFIX)]:
+        env.pop(k_, None)
+    env.update(PYTHONNOUSERSITE="1", PYTHONIOENCODING="utf-8", PYTHONUTF8="1", UV_NO_PROGRESS="1", UV_LINK_MODE="copy",
+               UV_CACHE_DIR=os.path.join(OWN_PY_DIR, "_new", "cache"))
+    return env
+
+
+def _own_py_run(cmd, timeout=900):
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                           creationflags=NOWIN, timeout=timeout, env=own_py_env())
+        return r.returncode, r.stdout.decode("utf-8", "replace")
+    except Exception as ex:
+        return -1, str(ex)
+
+
+def _own_py_tail(out, n=300):
+    lines_ = [x_.strip() for x_ in (out or "").strip().splitlines() if x_.strip()]
+    return (lines_[-1] if lines_ else "?")[:n]
+
+
+def _own_py_retry(fn, tries=6, pause=0.5):
+    for k_ in range(tries):
+        try:
+            return fn()
+        except OSError:
+            if k_ == tries - 1:
+                raise
+            time.sleep(pause)
+
+
+def _own_py_remove_dir(d_):
+    if not os.path.isdir(d_):
+        return True
+    old_ = f"{d_}.old{int(time.time() * 1000)}"
+    try:
+        _own_py_retry(lambda: os.rename(d_, old_))
+    except OSError:
+        return False
+    try:
+        _own_py_retry(lambda: shutil.rmtree(old_), tries=3)
+    except OSError:
+        shutil.rmtree(old_, ignore_errors=True)
+    return True
+
+
+_OWN_PY_UV_ERR = {"t": ""}
+
+
+def own_py_uv(log=None):
+    _OWN_PY_UV_ERR["t"] = ""
+    want = uv_ver_tuple("uv " + UV_VER)
+    uv = os.path.join(TOOLS, "uv", "uv" + EXE)
+    _uv_restore_old(uv)
+    if os.path.isfile(uv) and uv_version(uv) == want:
+        return uv
+    ai_ = globals().get("BANDIT_UV")
+    if ai_ and os.path.isfile(ai_) and os.path.normcase(os.path.abspath(ai_)) != os.path.normcase(uv) and \
+            uv_version(ai_) == want:
+        with _UV_LOCK:
+            tmp_ = f"{uv}.{os.getpid()}.copy"
+            try:
+                os.makedirs(os.path.dirname(uv), exist_ok=True)
+                shutil.copy2(ai_, tmp_)
+                if uv_version(tmp_) == want:
+                    if os.path.isfile(uv):
+                        _own_py_retry(lambda: os.replace(uv, uv + ".old"))
+                    _own_py_retry(lambda: os.replace(tmp_, uv))
+                    try:
+                        os.remove(uv + ".old")
+                    except OSError:
+                        pass
+                    _UV_CHECKED[os.path.normcase(os.path.abspath(uv))] = 1
+                    if log:
+                        log(f"uv {UV_VER} скопирован из окружения ИИ (не качаю)")
+                    return uv
+            except Exception as ex:
+                _uv_restore_old(uv)
+                if log:
+                    log(f"uv окружения ИИ не скопировался ({ex}) — скачиваю")
+            finally:
+                try:
+                    os.remove(tmp_)
+                except OSError:
+                    pass
+    try:
+        return uv_fetch(uv, log)
+    except Exception as ex:
+        _OWN_PY_UV_ERR["t"] = str(ex)
+        if log:
+            log(f"uv {UV_VER} не скачался: {ex}")
+        return None
+
+
+def pid_alive(pid):
+    try:
+        pid = int(pid)
+    except Exception:
+        return False
+    if pid <= 0:
+        return False
+    if IS_WIN:
+        try:
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            h_ = k32.OpenProcess(0x1000, False, pid)
+            if not h_:
+                return ctypes.GetLastError() == 5
+            try:
+                code_ = ctypes.c_ulong()
+                if not k32.GetExitCodeProcess(h_, ctypes.byref(code_)):
+                    return True
+                return code_.value == 259
+            finally:
+                k32.CloseHandle(h_)
+        except Exception:
+            return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except Exception:
+        return True
+
+
+def own_py_lock_stale(lock):
+    try:
+        if time.time() - os.path.getmtime(lock) >= OWN_PY_LOCK_H * 3600:
+            return True
+        with open(lock, encoding="utf-8") as f_:
+            pid_ = f_.read().strip()
+        return pid_ != str(os.getpid()) and not pid_alive(pid_)
+    except FileNotFoundError:
+        return False
+    except Exception:
+        return True
+
+
+def own_py_install(log=None):
+    def say(t_):
+        try:
+            act_log("python", t_)
+        except Exception:
+            pass
+        if log:
+            try:
+                log(t_)
+            except Exception:
+                pass
+    if own_py_current() == OWN_PY_VER:
+        return True
+    try:
+        os.makedirs(OWN_PY_DIR, exist_ok=True)
+    except Exception as ex:
+        say(f"свой Python: папка {OWN_PY_DIR} не создаётся ({ex})")
+        return False
+    lock = os.path.join(OWN_PY_DIR, "install.lock")
+    try:
+        if os.path.exists(lock) and own_py_lock_stale(lock):
+            os.remove(lock)
+        fd_ = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd_, str(os.getpid()).encode())
+        os.close(fd_)
+    except Exception:
+        say("свой Python уже ставит другое окно программы")
+        return False
+    new = os.path.join(OWN_PY_DIR, "_new")
+    made = {}
+
+    def fail(msg, net=False):
+        say(msg + " — программа работает на прежнем Python, как раньше")
+        if made.get("dst"):
+            if not _own_py_remove_dir(made["dst"]):
+                say(f"папку {made['dst']} убрать не удалось — уберётся при следующей установке")
+        if made.get("lib") and not own_py_current() and not own_py_running():
+            _own_py_remove_dir(made["lib"])
+        if net:
+            own_py_state({"ver": OWN_PY_VER, "tries": tries - 1, "last": time.time(), "ok": False, "net": True})
+        return False
+    tries = 1
+    try:
+        st = own_py_state()
+        tries = (int(st.get("tries") or 0) if st.get("ver") == OWN_PY_VER else 0) + 1
+        own_py_state({"ver": OWN_PY_VER, "tries": tries, "last": time.time(), "ok": False})
+        shutil.rmtree(new, ignore_errors=True)
+        inst = os.path.join(new, "inst")
+        say(f"ставлю свой Python программы {OWN_PY_VER} в {OWN_PY_DIR} (в фоне, один раз: {OWN_PY_SIZE}; "
+            f"попытка {tries})")
+        uv = own_py_uv(say)
+        got = None
+        if not uv:
+            err_ = _OWN_PY_UV_ERR.get("t", "")
+            net_ = bool(re.search(OWN_PY_NET_RE, err_, re.I))
+            return fail(f"свой Python не встал: установщик uv {UV_VER} не получен ({err_ or '?'})", net=net_)
+        shutil.rmtree(inst, ignore_errors=True)
+        rc, out = _own_py_run([uv, "python", "install", OWN_PY_VER, "--install-dir", inst, "--no-bin", "--no-registry",
+                               "--no-config"])
+        if rc == 0 and os.path.isdir(inst):
+            for n_ in sorted(os.listdir(inst)):
+                if n_.startswith(f"cpython-{OWN_PY_VER}-") and os.path.isfile(own_py_bin(os.path.join(inst, n_))):
+                    got = (OWN_PY_VER, os.path.join(inst, n_))
+        if not got:
+            net_ = rc != 0 and bool(re.search(OWN_PY_NET_RE, out or "", re.I))
+            return fail(f"свой Python не встал (uv {UV_VER}, код {rc}{', не скачался' if net_ else ''}): "
+                        f"{_own_py_tail(out)}", net=net_)
+        ver, src = got
+        dst = os.path.join(OWN_PY_DIR, ver)
+        if os.path.isdir(dst):
+            if own_py_running() and os.path.normcase(os.path.realpath(sys.executable)).startswith(
+                    os.path.normcase(os.path.realpath(dst)) + os.sep):
+                raise RuntimeError(f"папка {dst} занята — программа на ней работает")
+            if not _own_py_remove_dir(dst):
+                raise RuntimeError(f"папка {dst} занята другим окном программы")
+        _own_py_retry(lambda: os.rename(src, dst))
+        made["dst"] = dst
+        py = own_py_bin(dst)
+        rc, out = _own_py_run([py, "-I", "-c", OWN_PY_CHECK], timeout=120)
+        if rc != 0 or "OWNPY" not in out:
+            return fail(f"свой Python {ver} поставился, но не прошёл проверку (код {rc}): {_own_py_tail(out, 600)} — "
+                        "убран")
+        lib_ = own_py_lib(ver)
+        if not os.path.isdir(lib_):
+            made["lib"] = lib_
+        os.makedirs(lib_, exist_ok=True)
+        pkgs = own_py_packages()
+        def inst_(names, deps):
+            cmd_ = ["--target", lib_, "--only-binary", ":all:"] + ([] if deps else ["--no-deps"]) + list(names)
+            rc_, out_ = _own_py_run([uv, "pip", "install", "--no-config", "--python", py] + cmd_)
+            if rc_ != 0:
+                rc2_, out2_ = _own_py_run([py, "-m", "pip", "install", "--disable-pip-version-check", "--isolated"]
+                                          + cmd_)
+                if rc2_ == 0:
+                    return rc2_, out2_
+                out_ = out_[-400:] + "\n— pip —\n" + out2_
+            return rc_, out_
+        done, bad = [], []
+        rc, out = inst_(pkgs, True)
+        if rc == 0:
+            done = list(pkgs)
+        else:
+            say(f"свой Python {ver}: пакеты одной командой не встали ({_own_py_tail(out, 200)}) — ставлю по одному")
+            for i_, n_ in enumerate(pkgs):
+                rc, out = inst_([n_], i_ == 0)
+                (done if rc == 0 else bad).append(n_ if rc == 0 else f"{n_} ({_own_py_tail(out, 200)})")
+                if i_ == 0 and rc != 0:
+                    break
+        chk_ = f"import sys; sys.path.insert(0, {lib_!r}); import numpy; print('OWNNP', numpy.__version__)"
+        rc, out = _own_py_run([py, "-I", "-c", chk_], timeout=120)
+        if rc != 0 or "OWNNP" not in out:
+            return fail(f"свой Python {ver}: NumPy в {lib_} не встал — " + ("; ".join(bad) or _own_py_tail(out)) +
+                        "; Python и пакеты этой попытки убраны")
+        with open(os.path.join(OWN_PY_DIR, "current.txt.tmp"), "w", encoding="utf-8") as f_:
+            f_.write(ver)
+        _own_py_retry(lambda: os.replace(os.path.join(OWN_PY_DIR, "current.txt.tmp"),
+                                         os.path.join(OWN_PY_DIR, "current.txt")))
+        made.clear()
+        for n_ in ("current.bad.txt", "bad_reason.txt", "unconfirmed.txt"):
+            try:
+                os.remove(os.path.join(OWN_PY_DIR, n_))
+            except Exception:
+                pass
+        own_py_state({"ver": OWN_PY_VER, "tries": tries, "last": time.time(), "ok": True, "installed": ver})
+        say(f"свой Python программы {ver} установлен ({dst}); пакеты в {lib_}: {', '.join(done)}" +
+            (f"; не встали: {'; '.join(bad)}" if bad else "") +
+            " — со следующего запуска программа работает на нём")
+        return True
+    except Exception as ex:
+        return fail(f"свой Python не встал: {ex}")
+    finally:
+        try:
+            for n_ in os.listdir(os.path.join(new, "inst")):
+                p_ = os.path.join(new, "inst", n_)
+                if os.path.islink(p_):
+                    os.unlink(p_)
+                elif getattr(os.path, "isjunction", lambda x_: False)(p_):
+                    os.rmdir(p_)
+        except Exception:
+            pass
+        shutil.rmtree(new, ignore_errors=True)
+        try:
+            os.remove(lock)
+        except Exception:
+            pass
+
+
+def own_py_off_get():
+    try:
+        with open(SETTINGS_MAIN, encoding="utf-8-sig") as f_:
+            return bool(json.load(f_).get("own_py_off"))
+    except Exception:
+        return False
+
+
+def own_py_off_set(off, settings=None):
+    if settings is not None and os.path.normcase(SETTINGS) == os.path.normcase(SETTINGS_MAIN):
+        if off:
+            settings["own_py_off"] = True
+        else:
+            settings.pop("own_py_off", None)
+        save_settings(settings)
+    else:
+        try:
+            with open(SETTINGS_MAIN, encoding="utf-8-sig") as f_:
+                d_ = json.load(f_)
+            if not isinstance(d_, dict):
+                d_ = {}
+        except FileNotFoundError:
+            d_ = {}
+        if off:
+            d_["own_py_off"] = True
+        else:
+            d_.pop("own_py_off", None)
+        tmp_ = f"{SETTINGS_MAIN}.{os.getpid()}.tmp"
+        with open(tmp_, "w", encoding="utf-8") as f_:
+            json.dump(d_, f_, ensure_ascii=False, indent=1)
+        _own_py_retry(lambda: os.replace(tmp_, SETTINGS_MAIN))
+    if not off:
+        for n_ in ("state.json", "unconfirmed.txt"):
+            try:
+                os.remove(os.path.join(OWN_PY_DIR, n_))
+            except Exception:
+                pass
+    act_log("python", "свой Python программы " + ("выключен" if off else "включён, счётчик попыток сброшен") +
+            " (со следующего запуска)")
+
+
+def own_py_startup(start=None, bg=None):
+    def start_(f_):
+        th_ = threading.Thread(target=f_, name="свой Python")
+        th_.start()
+        return th_
+    start = start or start_
+    note = os.environ.pop("ATMOSDUB_OWN_PY_NOTE", "")
+    if note:
+        act_log("python", note)
+    if not IS_WIN:
+        return None
+    cur = own_py_current()
+    if own_py_running():
+        sys_ = os.environ.get("ATMOSDUB_SYS_PY", "")
+        act_log("python", f"свой Python {sys.version.split()[0]} программы ({sys.executable}); пакеты — {LIB}" +
+                (f"; запущен из {sys_}" if sys_ else ""))
+
+        def clean():
+            try:
+                run_ = os.path.basename(os.path.dirname(os.path.realpath(sys.executable)))
+                for n_ in os.listdir(OWN_PY_DIR):
+                    if re.fullmatch(r"3\.\d+\.\d+", n_) and n_ not in (cur, run_):
+                        if _own_py_remove_dir(os.path.join(OWN_PY_DIR, n_)):
+                            act_log("python", f"убрана прежняя версия своего Python: {n_}")
+            except Exception:
+                pass
+        (bg or (lambda f_: threading.Thread(target=f_, daemon=True, name="свой Python: уборка").start()))(clean)
+    elif own_py_dev() or os.environ.get("ATMOSDUB_OWN_PY") == "0":
+        return None
+    try:
+        if own_py_off_get():
+            return None
+    except Exception:
+        pass
+    if cur == OWN_PY_VER:
+        return None
+    st = own_py_state()
+    if st.get("ver") == OWN_PY_VER:
+        if int(st.get("tries") or 0) >= OWN_PY_TRIES:
+            if not cur:
+                act_log("python", f"свой Python {OWN_PY_VER} не ставится ({OWN_PY_TRIES} попытки) — больше не пробую; "
+                                  f"повторить: удалить {os.path.join(OWN_PY_DIR, 'state.json')}")
+            return None
+        if not st.get("ok") and time.time() - float(st.get("last") or 0) < OWN_PY_RETRY_H * 3600:
+            return None
+    return start(own_py_install)
 
 
 def np_preload():
@@ -975,6 +1571,33 @@ def startup_done():
     if not _START["ev"].is_set():
         _START["ev"].set()
         startup_stage("окно готово")
+    own_py_started()
+
+
+def own_py_started():
+    p_ = os.environ.pop("ATMOSDUB_OWN_PY_OK", "")
+    if p_ and own_py_running():
+        try:
+            os.remove(os.path.join(OWN_PY_DIR, "unconfirmed.txt"))
+        except Exception:
+            pass
+        try:
+            r_ = os.path.join(OWN_PY_DIR, "bad_reason.txt")
+            if open(r_, encoding="utf-8").read().strip() == "unconfirmed" and \
+                    not os.path.exists(os.path.join(OWN_PY_DIR, "current.txt")):
+                os.replace(os.path.join(OWN_PY_DIR, "current.bad.txt"), os.path.join(OWN_PY_DIR, "current.txt"))
+                act_log("python", "окно своего Python всё же построилось — отметка «неудачный» снята")
+            os.remove(r_)
+        except Exception:
+            pass
+    if p_:
+        try:
+            open(p_, "w").close()
+        except Exception as ex:
+            try:
+                act_log("python", f"метка запуска не записалась ({ex}) — запускатель подождёт и сочтёт запуск удачным")
+            except Exception:
+                pass
 
 
 def tip_place(t_, xr, yr, dx=14, dy=18):

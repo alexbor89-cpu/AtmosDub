@@ -15,8 +15,9 @@ dl() { python3 -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.ar
 command -v nvidia-smi >/dev/null 2>&1 || { echo "SETUP_FAIL нет nvidia-smi — на сервере не видно видеокарты NVIDIA"; exit 2; }
 command -v python3 >/dev/null 2>&1 || { echo "SETUP_FAIL на сервере нет python3"; exit 2; }
 if [ ! -x "$B/bin/uv" ]; then
-  echo "Установка uv…"
-  dl https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz "$B/dl/uv.tgz"
+  echo "Установка uv @UV_VER@…"
+  dl @UV_URL_LINUX@ "$B/dl/uv.tgz"
+  python3 -c 'import sys, hashlib; sys.exit(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() != sys.argv[2])' "$B/dl/uv.tgz" @UV_SHA_LINUX@ || { rm -f "$B/dl/uv.tgz"; echo "SETUP_FAIL uv @UV_VER@: отпечаток архива не совпал"; exit 2; }
   tar -xzf "$B/dl/uv.tgz" -C "$B/dl"
   cp "$B/dl/uv-x86_64-unknown-linux-gnu/uv" "$B/bin/uv"
   chmod +x "$B/bin/uv"
@@ -60,6 +61,9 @@ if ! command -v mkvmerge >/dev/null 2>&1; then
 fi
 echo "SETUP_OK"
 '''
+SERVER_SETUP = (SERVER_SETUP.replace("@UV_VER@", UV_VER)
+                .replace("@UV_URL_LINUX@", UV_BASE_URL + "uv-x86_64-unknown-linux-gnu.tar.gz")
+                .replace("@UV_SHA_LINUX@", UV_SHA256_ALL["uv-x86_64-unknown-linux-gnu.tar.gz"]))
 
 SERVER_LIVE = r'''ad_live() { kill -0 "$1" 2>/dev/null && [ "$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -c1)" != Z ]; }; '''
 

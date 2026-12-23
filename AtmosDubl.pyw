@@ -50,6 +50,215 @@ def show_start_error(text):
         print(text, file=sys.stderr)
 
 
+OWN_PY_ENV = "ATMOSDUB_OWN_PY"
+OWN_PY_SYS_ENV = "ATMOSDUB_SYS_PY"
+OWN_PY_NOTE_ENV = "ATMOSDUB_OWN_PY_NOTE"
+OWN_PY_MODES = ("--mkvinfo", "--atmosview", "--compare", "--trackinfo", "--bundle")
+OWN_PY_OK_ENV = "ATMOSDUB_OWN_PY_OK"
+OWN_PY_WAIT = 90.0
+OWN_PY_UNCONF_MAX = 2
+
+
+def own_py_dir(base):
+    return os.path.join(base, "tools", "python")
+
+
+def own_py_exe(base, gui=True):
+    import re
+    d = own_py_dir(base)
+    try:
+        with open(os.path.join(d, "current.txt"), encoding="utf-8") as f:
+            ver = f.read().strip()
+    except Exception:
+        return None
+    if not re.fullmatch(r"3\.\d+\.\d+", ver):
+        return None
+    exe = os.path.join(d, ver, "pythonw.exe" if gui else "python.exe")
+    return exe if os.path.isfile(exe) else None
+
+
+def own_py_is_running(base, exe=None):
+    try:
+        d = os.path.normcase(os.path.realpath(own_py_dir(base))) + os.sep
+        return os.path.normcase(os.path.realpath(exe or sys.executable)).startswith(d)
+    except Exception:
+        return False
+
+
+def own_py_is_dev(base):
+    return any(os.path.exists(os.path.join(base, n)) for n in (".git", "ПРОЕКТ.md"))
+
+
+def own_py_off(base):
+    try:
+        import json as json_
+        with open(os.path.join(base, "settings.json"), encoding="utf-8-sig") as f:
+            return bool(json_.load(f).get("own_py_off"))
+    except Exception:
+        return False
+
+
+def own_py_skip(base, argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if os.name != "nt":
+        return "не Windows"
+    if os.environ.get(OWN_PY_ENV):
+        return "уже перезапущен" if os.environ.get(OWN_PY_ENV) == "1" else f"{OWN_PY_ENV}={os.environ[OWN_PY_ENV]}"
+    if argv[:1] and argv[0] in OWN_PY_MODES:
+        return "отдельное окно " + argv[0]
+    if own_py_is_running(base):
+        return "уже свой Python"
+    if own_py_is_dev(base):
+        return "исходники разработчика"
+    if own_py_off(base):
+        return "выключено в настройках"
+    return ""
+
+
+def own_py_child_env(env=None):
+    env = dict(os.environ if env is None else env)
+    for k in ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONEXECUTABLE", "PYTHONUSERBASE", "TCL_LIBRARY",
+              "TK_LIBRARY", "__PYVENV_LAUNCHER__"):
+        env.pop(k, None)
+    env["PYTHONNOUSERSITE"] = "1"
+    return env
+
+
+def own_py_mark_bad(base, why=""):
+    d = own_py_dir(base)
+    try:
+        os.replace(os.path.join(d, "current.txt"), os.path.join(d, "current.bad.txt"))
+    except Exception:
+        return False
+    try:
+        if why:
+            with open(os.path.join(d, "bad_reason.txt"), "w", encoding="utf-8") as f:
+                f.write(why)
+        else:
+            os.remove(os.path.join(d, "bad_reason.txt"))
+    except Exception:
+        pass
+    return True
+
+
+def own_py_unconfirmed(base, reset=False):
+    f_ = os.path.join(own_py_dir(base), "unconfirmed.txt")
+    if reset:
+        try:
+            os.remove(f_)
+        except Exception:
+            pass
+        return 0
+    try:
+        with open(f_, encoding="utf-8") as f:
+            n = int(f.read().strip() or 0)
+    except Exception:
+        n = 0
+    n += 1
+    try:
+        with open(f_, "w", encoding="utf-8") as f:
+            f.write(str(n))
+    except Exception:
+        pass
+    return n
+
+
+def own_py_fail_note(base, clock=None):
+    import re, time as time_
+    clock = clock or time_
+    if os.name != "nt" or not own_py_is_running(base):
+        return ""
+    own_py_mark_bad(base)
+    left = 0
+    m = re.search(r"started_\d+_(\d+)\.flag$", os.environ.get(OWN_PY_OK_ENV, ""))
+    if m:
+        left = int(int(m.group(1)) / 1000 + OWN_PY_WAIT - clock.time())
+    if left > 5:
+        t = (f"\n\nПрограмма шла на своём Python (tools\\python) — он отмечен неудачным. Если закрыть это окно в "
+             f"ближайшие {left} с, программа сразу сама откроется на Python компьютера; позже — запустите её снова, "
+             "она пойдёт на Python компьютера.")
+    else:
+        t = ("\n\nПрограмма шла на своём Python (tools\\python) — он отмечен неудачным: при следующем запуске "
+             "программа пойдёт на Python компьютера.")
+    return t + ("\n\nВыключить свой Python насовсем: в settings.json рядом с программой — \"own_py_off\": true; "
+                "или в «Инструментах» → Python снять галочку «Свой Python программы».")
+
+
+def own_py_relaunch(base=None, argv=None, popen=None, clock=None):
+    import time as time_
+    base = base or os.path.dirname(os.path.abspath(__file__))
+    argv = sys.argv[1:] if argv is None else list(argv)
+    popen = popen or __import__("subprocess").Popen
+    clock = clock or time_
+    mark = None
+    try:
+        why = own_py_skip(base, argv)
+        if why:
+            return None
+        gui = sys.stdout is None or os.path.basename(sys.executable or "").lower().startswith("pythonw")
+        exe = own_py_exe(base, gui)
+        if not exe:
+            return None
+        d = own_py_dir(base)
+        try:
+            for n in os.listdir(d):
+                if n.startswith("started_") and n.endswith(".flag") and \
+                        clock.time() - os.path.getmtime(os.path.join(d, n)) > 600:
+                    os.remove(os.path.join(d, n))
+        except Exception:
+            pass
+        mark = os.path.join(d, f"started_{os.getpid()}_{int(clock.time() * 1000)}.flag")
+        env = own_py_child_env()
+        env[OWN_PY_ENV] = "1"
+        env[OWN_PY_SYS_ENV] = sys.executable
+        env[OWN_PY_OK_ENV] = mark
+        env.pop(OWN_PY_NOTE_ENV, None)
+        try:
+            cwd = os.getcwd()
+        except Exception:
+            cwd = base
+        p = popen([exe, os.path.abspath(__file__)] + argv, cwd=cwd, env=env)
+    except Exception as ex:
+        os.environ[OWN_PY_NOTE_ENV] = f"свой Python не запустился ({ex}) — работаю на {sys.executable}"
+        return None
+
+    def gone(f):
+        try:
+            os.remove(f)
+        except Exception:
+            pass
+    t_end = clock.time() + OWN_PY_WAIT
+    ok = False
+    while clock.time() < t_end:
+        if os.path.exists(mark):
+            gone(mark)
+            ok = True
+            break
+        rc = p.poll()
+        if rc is not None:
+            if os.path.exists(mark):
+                gone(mark)
+                ok = True
+                break
+            own_py_unconfirmed(base, reset=True)
+            own_py_mark_bad(base)
+            os.environ[OWN_PY_NOTE_ENV] = (f"свой Python {exe} закрылся, не открыв окна (код {rc}) — отмечен "
+                                           f"неудачным, работаю на {sys.executable}")
+            return None
+        clock.sleep(0.1)
+    if ok:
+        own_py_unconfirmed(base, reset=True)
+    elif own_py_unconfirmed(base) >= OWN_PY_UNCONF_MAX:
+        own_py_unconfirmed(base, reset=True)
+        own_py_mark_bad(base, "unconfirmed")
+    if not gui:
+        try:
+            return p.wait() or 0
+        except KeyboardInterrupt:
+            return 1
+    return 0
+
+
 BUNDLE_HEAD = '''# -*- coding: utf-8 -*-
 """
 AtmosDub {ver} — вся программа одним файлом (части из папки app сжаты внутри: lzma + base85, без комментариев и
@@ -205,7 +414,7 @@ def build_bundle(out_dir=None):
     return out
 
 
-APP_SUM = "92bf06e9c9cd437119c305e9d69f3f783d945629fce3268c9b4e8d2e2f9058ab"
+APP_SUM = "21c54f81f08c4297b93eaec1197ae6ec29ddca776ecacb0867eef192e6e21399"
 
 
 def app_sum(folder):
@@ -303,11 +512,16 @@ if __name__ == "__main__" and first_run():
 
 
 if __name__ == "__main__":
+    rc_own = own_py_relaunch()
+    if rc_own is not None:
+        sys.exit(rc_own)
     try:
         program = load_program()
     except Exception:
         import traceback
-        show_start_error("Не удалось загрузить части программы из папки app:\n\n" + traceback.format_exc())
+        tb = traceback.format_exc()
+        note = own_py_fail_note(os.path.dirname(os.path.abspath(__file__)))
+        show_start_error("Не удалось загрузить части программы из папки app:\n\n" + tb + note)
         sys.exit(1)
     if sys.argv[1:2] == ["--mkvinfo"]:
         program["run_mkvinfo"](sys.argv[2:])
@@ -336,5 +550,6 @@ if __name__ == "__main__":
                     f.write(tb)
             except Exception:
                 pass
-            show_start_error("Сбой в окне программы:\n\n" + tb)
+            note = own_py_fail_note(os.path.dirname(os.path.abspath(__file__)))
+            show_start_error("Сбой в окне программы:\n\n" + tb + note)
             sys.exit(1)

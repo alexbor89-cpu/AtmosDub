@@ -137,6 +137,8 @@ def tr_libtorrent(log=None, install=True):
         if not IS_WIN or not os.path.isdir(LIB):
             return
         for root_, _dirs, files_ in os.walk(LIB):
+            if os.path.normcase(root_) == os.path.normcase(LIB):
+                _dirs[:] = [d_ for d_ in _dirs if not re.fullmatch(r"cp3\d+(_new)?", d_)]
             if any(f.lower().startswith(("libssl", "libcrypto")) and f.lower().endswith(".dll") for f in files_):
                 try:
                     os.add_dll_directory(root_)

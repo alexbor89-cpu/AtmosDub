@@ -239,12 +239,46 @@
             v_ = tuple(sys.version_info[:2])
             note_ = ("" if (3, 10) <= v_ <= TR_PY_MAX else
                      " — новее проверенных" if v_ > TR_PY_MAX else " — старая версия")
+            if own_py_running():
+                note_ = " — свой Python программы"
             return f"{sys.executable}   v{__import__('platform').python_version()}{note_}"
         def pick_py(dlg):
-            messagebox.showinfo("Python", "AtmosDub работает на том Python, которым запущен. Сам себя он не обновляет: "
-                                          "при обновлении Python у пакетов (NumPy, libtorrent) может ещё не быть сборок "
-                                          f"под новую версию. Проверенные версии — 3.10–{TR_PY_MAX[0]}.{TR_PY_MAX[1]}. "
-                                          "«Скачать» откроет страницу python.org.", parent=dlg)
+            if not IS_WIN:
+                messagebox.showinfo("Python", "AtmosDub работает на том Python, которым запущен. Сам себя он не "
+                                              "обновляет: при обновлении Python у пакетов (NumPy, libtorrent) может ещё "
+                                              "не быть сборок под новую версию. Проверенные версии — "
+                                              f"3.10–{TR_PY_MAX[0]}.{TR_PY_MAX[1]}. Кнопка «Скачать» в этой строке "
+                                              "«Инструментов» откроет страницу python.org.", parent=dlg)
+                return False
+            d_, fr_, bb_ = dlg_make(dlg, "Python")
+            ttk.Label(fr_, text="Python", style="H1.TLabel").pack(anchor="w")
+            now_ = ("свой Python программы " + sys.version.split()[0] if own_py_running() else
+                    f"Python компьютера {sys.version.split()[0]} ({sys.executable})")
+            dlg_wrap(ttk.Label(fr_, text=f"Сейчас программа работает на: {now_}.\n\n"
+                                         "Свой Python программы: при первом запуске программа сама, в фоне, ставит "
+                                         f"собственный Python {OWN_PY_VER} в папку tools\\python ({OWN_PY_SIZE}) и "
+                                         "со следующего запуска работает на нём — тогда версия Python на компьютере "
+                                         "не важна, и пакеты (NumPy, libtorrent) ставятся под него.\n\n"
+                                         "Python на компьютере удалять нельзя: через него программа запускается "
+                                         "(двойной клик, ярлык) и уже потом переходит на свой.\n\n"
+                                         "Без своего Python (галочка снята) программа работает на Python компьютера; "
+                                         f"проверенные версии — 3.10–{TR_PY_MAX[0]}.{TR_PY_MAX[1]}. Кнопка "
+                                         "«Скачать» в строке Python окна «Инструменты» открывает страницу python.org.",
+                               style="Card.TLabel", wraplength=sp(480), justify="left")).pack(fill="x", anchor="w",
+                                                                                           pady=(sp(8), sp(8)))
+            v_own = tk.BooleanVar(value=not own_py_off_get())
+
+            def set_own():
+                try:
+                    own_py_off_set(not v_own.get(), settings)
+                except Exception as ex:
+                    messagebox.showerror("Python", f"Не удалось сохранить: {ex}", parent=d_)
+            dlg_check(fr_, "Свой Python программы (ставить его и запускаться им; изменение — со следующего запуска)",
+                      v_own, command=set_own).box.pack(fill="x", anchor="w")
+            b_ = bb_.add(Btn(bb_, text="Закрыть", kind="primary", command=d_.destroy), right=True)
+            dlg_keys(d_, ok=d_.destroy, cancel=d_.destroy)
+            dlg_show(d_, dlg, grab=True, focus=b_)
+            dlg.wait_window(d_)
             return False
         def dl_py(pr, lg):
             open_system("https://www.python.org/downloads/")
@@ -887,6 +921,11 @@
         lnk = os.path.join(desk, "AtmosDub.lnk")
         pyw = sys.executable if sys.executable.lower().endswith("pythonw.exe") else \
             os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        sys_ = os.environ.get("ATMOSDUB_SYS_PY", "")
+        if own_py_running() and sys_ and not own_py_running(sys_):
+            w_ = sys_ if sys_.lower().endswith("pythonw.exe") else os.path.join(os.path.dirname(sys_), "pythonw.exe")
+            if os.path.isfile(w_):
+                pyw = w_
         script = os.path.abspath(__file__)
         q_, arg_ = ps_quote, ps_quote('"' + script + '"')
         ps = (f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut({q_(lnk)});"

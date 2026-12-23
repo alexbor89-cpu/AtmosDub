@@ -4157,6 +4157,13 @@ def main_gui(argv):
     startup_stage("главное окно построено")
     root.after_idle(startup_done)
 
+    def own_py_start():
+        try:
+            own_py_startup()
+        except Exception as ex:
+            act_log("python", f"свой Python: {ex}")
+    root.after(4000, own_py_start)
+
     def trt_offer():
         try:
             if settings.get("trt_offer_off") or kim_trt_ready() or not _trt_gpu_ok():
