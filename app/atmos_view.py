@@ -581,7 +581,10 @@ def av_obj_wav(atmos, k, out):
     return out
 
 
-AV_HRTF_URL = "http://sound.media.mit.edu/resources/KEMAR/diffuse.zip"
+AV_HRTF_URL = "https://sound.media.mit.edu/resources/KEMAR/diffuse.zip"
+AV_HRTF_URL2 = "http://sound.media.mit.edu/resources/KEMAR/diffuse.zip"
+AV_HRTF_SHA256 = "a48e73137390626ef1e45d1de6a4d98530c6aa570e71b40f7c4442241ed5fa22"
+AV_HRTF_SIZE = 226611
 AV_HRTF_DIR = os.path.join(TOOLS, "hrtf")
 AV_HRTF_ZIP = os.path.join(AV_HRTF_DIR, "diffuse.zip")
 AV_HRTF_NPZ = os.path.join(AV_HRTF_DIR, "hrtf.npz")
@@ -682,10 +685,57 @@ def av_hrtf_load():
     return d
 
 
+def _av_sha256(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def _av_hrtf_note(log, msg):
+    try:
+        log(msg)
+    except Exception:
+        pass
+    try:
+        act_log("HRTF", msg)
+    except Exception:
+        pass
+
+
 def av_hrtf_download(progress, log):
     os.makedirs(AV_HRTF_DIR, exist_ok=True)
+    import http.client as _hc
     tmp = AV_HRTF_ZIP + ".dl"
-    http_download(AV_HRTF_URL, tmp, progress, log, "HRTF MIT KEMAR для наушников")
+    src, err = None, None
+    for u in (AV_HRTF_URL, AV_HRTF_URL2):
+        try:
+            http_download(u, tmp, progress, log, "HRTF MIT KEMAR для наушников")
+            src = u
+            break
+        except (OSError, RuntimeError, ValueError, _hc.HTTPException) as ex:
+            err = ex
+            for x in (tmp + ".part", tmp):
+                try:
+                    os.remove(x)
+                except OSError:
+                    pass
+            _av_hrtf_note(log, f"HRTF: не скачался с {u} — {_net_reason(ex)}")
+    if src is None:
+        raise RuntimeError(f"HRTF не скачался: {_net_reason(err)}")
+    sha, size = _av_sha256(tmp), os.path.getsize(tmp)
+    if sha != AV_HRTF_SHA256:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        _av_hrtf_note(log, f"HRTF с {src}: проверка sha256 — НЕ совпало ({size} байт, sha256 {sha}; ожидался "
+                           f"{AV_HRTF_SIZE} байт, {AV_HRTF_SHA256}) — файл удалён")
+        raise RuntimeError(f"файл HRTF не тот — скачан не с того сайта или подменён ({size} байт вместо "
+                           f"{AV_HRTF_SIZE}, sha256 не совпал); файл удалён")
+    _av_hrtf_note(log, f"HRTF скачан с {src} ({size} байт); проверка sha256: совпало")
     d = _av_hrtf_parse(tmp)
     os.replace(tmp, AV_HRTF_ZIP)
     np.savez(AV_HRTF_NPZ, el=d[0], az=d[1], hl=d[2], hr=d[3])
@@ -696,6 +746,13 @@ def av_hrtf_download(progress, log):
 
 def av_hrtf_pick(zpath):
     d = _av_hrtf_parse(zpath)
+    try:
+        sha = _av_sha256(zpath)
+        act_log("HRTF", f"свой архив {os.path.basename(zpath)}: проверка sha256 — " +
+                ("совпало (diffuse.zip MIT)" if sha == AV_HRTF_SHA256 else f"не совпало с diffuse.zip MIT ({sha}) — "
+                 "принят как есть (другой набор MIT KEMAR или другая копия)"))
+    except Exception:
+        pass
     os.makedirs(AV_HRTF_DIR, exist_ok=True)
     import shutil
     shutil.copyfile(zpath, AV_HRTF_ZIP)

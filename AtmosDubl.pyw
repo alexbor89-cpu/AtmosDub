@@ -205,7 +205,7 @@ def build_bundle(out_dir=None):
     return out
 
 
-APP_SUM = "4e4c845fa3f334395e026bda71315c388bb627bcc0e46d1df59696b440bbc9f6"
+APP_SUM = "92bf06e9c9cd437119c305e9d69f3f783d945629fce3268c9b4e8d2e2f9058ab"
 
 
 def app_sum(folder):

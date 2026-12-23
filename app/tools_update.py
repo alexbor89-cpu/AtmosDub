@@ -65,7 +65,8 @@ def _net_reason(ex):
     if "timed out" in t.lower():
         return "сайт не ответил вовремя"
     if "CERTIFICATE" in t.upper():
-        return "ошибка сертификата (проверьте дату и время на компьютере)"
+        return "ошибка сертификата (проверьте дату и время на компьютере; если верно — возможно, антивирус " \
+               "проверяет HTTPS-соединения: отключите в нём эту проверку)"
     if "Name or service not known" in t or "getaddrinfo" in t or "nodename" in t:
         return "нет интернета или сайт не найден"
     return t[:160]
