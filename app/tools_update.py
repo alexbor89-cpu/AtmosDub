@@ -158,6 +158,9 @@ CREDITS = [
     ("MKVToolNix (mkvmerge, mkvextract)", "Сборка и разбор MKV.", "© Мориц Бункус (Moritz Bunkus) и соавторы, GPL v2"),
     ("dovi_tool", "Подробности Dolby Vision.", "© quietvoid, MIT"),
     ("mpv", "Встроенный плеер.", "© разработчики mpv, GPL v2+ / LGPL; сборки для Windows — zhongfly (GitHub)"),
+    ("7-Zip (7zr.exe)", "Распаковка архивов .7z (mpv, MKVToolNix, Cavernize), если не справился tar Windows"
+                        + ("; скачивается в tools\\7zip." if IS_WIN else "."),
+     "© Игорь Павлов (Igor Pavlov): общественное достояние (LZMA SDK) / GNU LGPL; github.com/ip7z/7zip"),
     ("yt-dlp", "Видео по ссылкам из интернета во встроенном плеере.", "© разработчики yt-dlp (yt-dlp contributors), "
                                                                      "Unlicense (общественное достояние)"),
     ("whisper.cpp", "Распознавание речи без интернета.", "© Георгий Герганов (Georgi Gerganov) и ggml-org, MIT; "
@@ -267,7 +270,7 @@ def is_newer(latest, local):
     return a + (0,) * (n - len(a)) > b + (0,) * (n - len(b))
 
 
-def _extract(arc, dst):
+def _extract(arc, dst, log=None, progress=None):
     os.makedirs(dst, exist_ok=True)
     if arc.lower().endswith(".zip"):
         import zipfile
@@ -282,19 +285,137 @@ def _extract(arc, dst):
             except TypeError:
                 t.extractall(dst)
         return
-    ok = False
-    if IS_WIN:
-        r = subprocess.run([win_exe("tar"), "-xf", arc, "-C", dst], creationflags=NOWIN,
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        ok = r.returncode == 0 and any(os.scandir(dst))
-    if not ok:
+    extract_7z(arc, dst, log=log, progress=progress)
+
+
+SEVENZR_VER = "26.06"
+SEVENZR_URL = f"https://github.com/ip7z/7zip/releases/download/{SEVENZR_VER}/7zr.exe"
+SEVENZR_SHA256 = "e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc"
+SEVENZR_DIR = os.path.join(TOOLS, "7zip")
+
+
+def _file_sha256(path):
+    import hashlib
+    h_ = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h_.update(b)
+    return h_.hexdigest()
+
+
+_SEVENZR_LOCK = threading.Lock()
+
+
+def sevenzr_exe(log=None, progress=None):
+    with _SEVENZR_LOCK:
+        return _sevenzr_exe(log, progress)
+
+
+def _sevenzr_exe(log=None, progress=None):
+    p_ = os.path.join(SEVENZR_DIR, "7zr.exe")
+    try:
+        if os.path.isfile(p_) and _file_sha256(p_) == SEVENZR_SHA256:
+            return p_
+    except OSError:
+        pass
+    os.makedirs(SEVENZR_DIR, exist_ok=True)
+    tmp = p_ + ".dl"
+    try:
+        http_download(SEVENZR_URL, tmp, progress or (lambda f: None), log or (lambda t: None),
+                      f"распаковщик 7-Zip {SEVENZR_VER} (7zr.exe)")
+        got = _file_sha256(tmp)
+        if got != SEVENZR_SHA256:
+            raise RuntimeError(f"скачанный 7zr.exe не совпал с проверенным (sha256 {got[:16]}…) — не взят")
+        os.replace(tmp, p_)
+    finally:
+        for f_ in (tmp, tmp + ".part"):
+            try:
+                os.remove(f_)
+            except OSError:
+                pass
+    _vers_save("7zr", SEVENZR_VER)
+    return p_
+
+
+def extract_7z(arc, dst, log=None, progress=None, check=None):
+    os.makedirs(dst, exist_ok=True)
+    check = check or (lambda d_: any(os.scandir(d_)))
+    fresh = not any(os.scandir(dst))
+    why = []
+    name = os.path.basename(arc)
+
+    def clean():
+        if fresh:
+            shutil.rmtree(dst, ignore_errors=True)
+            os.makedirs(dst, exist_ok=True)
+
+    def run_(how, cmd):
         try:
-            import py7zr
-        except ImportError:
-            pip_target(["py7zr"])
-            import py7zr
-        with py7zr.SevenZipFile(arc) as z:
-            z.extractall(dst)
+            r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               creationflags=NOWIN, timeout=1800)
+        except Exception as ex:
+            why.append(f"{how}: {ex}")
+            clean()
+            return False
+        if r.returncode == 0 and check(dst):
+            act_log("распаковка", f"{name}: {how}" + (f" (до этого: {'; '.join(why)})" if why else ""))
+            return True
+        tail = r.stdout.decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
+        why.append(f"{how}: код {r.returncode} {tail[0][:120]}".rstrip())
+        clean()
+        return False
+
+    if IS_WIN:
+        if run_("tar Windows", [win_exe("tar"), "-xf", arc, "-C", dst]):
+            return
+        for base in program_files_dirs():
+            p_ = os.path.join(base, "7-Zip", "7z.exe")
+            if os.path.isfile(p_) and run_("7-Zip из Program Files", [p_, "x", "-y", "-o" + dst, arc]):
+                return
+        try:
+            z_ = sevenzr_exe(log, progress)
+        except Cancelled:
+            raise
+        except Exception as ex:
+            z_ = None
+            why.append(f"7zr.exe: {ex}")
+        if z_ and run_(f"7zr.exe {SEVENZR_VER}", [z_, "x", "-y", "-o" + dst, arc]):
+            return
+    else:
+        for n_ in ("7zz", "7z", "7za"):
+            p_ = shutil.which(n_)
+            if p_ and run_(f"{n_} системы", [p_, "x", "-y", "-o" + dst, arc]):
+                return
+    try:
+        import py7zr
+    except ImportError:
+        py7zr = None
+        if not IS_WIN:
+            rc_, out_ = pip_target(["py7zr"])
+            try:
+                import py7zr
+            except ImportError:
+                why.append(f"py7zr не поставился (код {rc_})")
+        else:
+            why.append("py7zr не установлен")
+    if py7zr is not None:
+        try:
+            with py7zr.SevenZipFile(arc) as z:
+                z.extractall(dst)
+            if check(dst):
+                act_log("распаковка", f"{name}: py7zr" + (f" (до этого: {'; '.join(why)})" if why else ""))
+                return
+            why.append("py7zr: распаковалось не то")
+        except Exception as ex:
+            why.append(f"py7zr: {ex}")
+        clean()
+    act_log("распаковка", f"{name}: не распаковано — {'; '.join(why)}")
+    if IS_WIN:
+        what = ("Проверьте интернет и нажмите «Скачать» ещё раз (распаковщик 7zr.exe скачивается с GitHub один "
+                "раз). Не помогло — поставьте 7-Zip с сайта 7-zip.org: программа возьмёт его сама.")
+    else:
+        what = f"Поставьте 7-Zip пакетом системы: {linux_pkg_hint('7zip')} — и нажмите «Скачать» ещё раз."
+    raise RuntimeError(f"Не удалось распаковать архив {name}.\n" + "\n".join("  " + w_ for w_ in why) + "\n" + what)
 
 
 def install_tool(name, progress, log, dest=None):
@@ -322,7 +443,7 @@ def install_tool(name, progress, log, dest=None):
         arc = http_download(url, os.path.join(tmpd, fn), progress, log, f"{name} {ver}")
         log("Распаковываю…")
         ex = os.path.join(tmpd, "x")
-        _extract(arc, ex)
+        _extract(arc, ex, log=log, progress=progress)
         group = {"ffmpeg": ("ffmpeg", "ffprobe"), "ffprobe": ("ffmpeg", "ffprobe"),
                  "mkvmerge": ("mkvmerge", "mkvextract"), "mkvextract": ("mkvmerge", "mkvextract")}.get(name, (name,))
         got, put_ = [], {}

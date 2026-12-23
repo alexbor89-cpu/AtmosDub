@@ -232,21 +232,8 @@ def download_mpv(progress, log):
         http_download(a["browser_download_url"], arc, progress, log, a["name"])
         log("Распаковываю…")
         os.makedirs(new_, exist_ok=True)
-        ok = False
-        if IS_WIN:
-            r = subprocess.run([win_exe("tar"), "-xf", arc, "-C", new_], creationflags=NOWIN,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            ok = r.returncode == 0 and os.path.isfile(os.path.join(new_, "mpv.exe"))
-        if not ok:
-            shutil.rmtree(new_, ignore_errors=True)
-            os.makedirs(new_, exist_ok=True)
-            try:
-                import py7zr
-            except ImportError:
-                pip_target(["py7zr"])
-                import py7zr
-            with py7zr.SevenZipFile(arc) as z:
-                z.extractall(new_)
+        extract_7z(arc, new_, log=log, progress=progress,
+                   check=lambda d_: os.path.isfile(os.path.join(d_, "mpv.exe")))
         if not os.path.isfile(os.path.join(new_, "mpv.exe")):
             raise RuntimeError("после распаковки mpv.exe не найден")
         files_swap([(os.path.join(dp_, f_), os.path.join(MPV_DIR, os.path.relpath(os.path.join(dp_, f_), new_)))

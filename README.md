@@ -2,7 +2,7 @@
 
 Программа встраивает русскую озвучку в оригинальную дорожку фильма Dolby Atmos (TrueHD, DD+), Dolby Digital, DTS и других форматов и сохраняет объёмный звук. Там, где звучит речь, в объекты встаёт русская озвучка — с тем же положением и движением, что у оригинала; вне речи остаётся оригинальный звук.
 
-Текущая версия: **1.51.110** · Windows и Linux (в том числе Steam Deck) · Авторы: **Samick и Claude**
+Текущая версия: **1.52** · Windows и Linux (в том числе Steam Deck) · Авторы: **Samick и Claude**
 
 ---
 
@@ -216,6 +216,7 @@ AtmosDub использует программы и модели других а
 | DTSX (dtsx-decode) | Раскрывает DTS:X в объекты (мастер Atmos) | almirus | PolyForm Noncommercial 1.0.0 | [almirus/DTSX_decoder](https://github.com/almirus/DTSX_decoder) |
 | dovi_tool | Подробности Dolby Vision | quietvoid | MIT | [quietvoid/dovi_tool](https://github.com/quietvoid/dovi_tool) |
 | mpv | Встроенный плеер | Разработчики mpv; сборки для Windows — zhongfly | GPL v2+ (возможна сборка под LGPL 2.1+); скрипты сборки zhongfly — MIT | [mpv.io](https://mpv.io/), [zhongfly/mpv-winbuild](https://github.com/zhongfly/mpv-winbuild) |
+| 7-Zip (7zr.exe) | Распаковка архивов .7z, если встроенный в Windows tar не справился (скачивается только тогда) | Игорь Павлов (Igor Pavlov) | Общественное достояние (LZMA SDK) / GNU LGPL | [7-zip.org](https://www.7-zip.org/), [ip7z/7zip](https://github.com/ip7z/7zip) |
 | yt-dlp | Видео по ссылкам во встроенном плеере | yt-dlp contributors | Unlicense (общественное достояние) | [yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp) |
 | MIT KEMAR HRTF | Объёмный звук в наушниках («Наушники 3D») | MIT Media Laboratory — Bill Gardner, Keith Martin (1994) | © MIT Media Lab; свободно, с обязательным указанием авторов | [sound.media.mit.edu](https://sound.media.mit.edu/resources/KEMAR.html) |
 

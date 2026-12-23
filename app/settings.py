@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 
 APP = "AtmosDub"
-VERSION = "1.51.110"
-VERSION_LABEL = "1.51.110"
+VERSION = "1.52"
+VERSION_LABEL = "1.52"
 AI_BETA = True
 AI_BETA_MODELS = ("kim",)
 
@@ -213,10 +213,23 @@ def candidate_dirs():
     common = [home, "C:\\"] + [os.path.join(b_, s_) for b_ in (home, os.path.join(home, "OneDrive"))
                                for s_ in ("Downloads", "Desktop", "Documents", "Music")]
     dirs = [TOOLS] + ([] if n_(HERE) in [n_(c_) for c_ in common] else [HERE])
-    for base in [os.environ.get("ProgramFiles", r"C:\Program Files"),
-                 os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")]:
+    for base in program_files_dirs():
         dirs.append(os.path.join(base, "MKVToolNix"))
     return dirs
+
+
+def program_files_dirs():
+    out, seen = [], set()
+    for env_, dflt in (("ProgramW6432", r"C:\Program Files"), ("ProgramFiles", r"C:\Program Files"),
+                       ("ProgramFiles(x86)", r"C:\Program Files (x86)")):
+        v_ = os.environ.get(env_) or ""
+        if not (v_ and os.path.isabs(v_)):
+            v_ = dflt
+        k_ = os.path.normcase(os.path.abspath(v_))
+        if k_ not in seen:
+            seen.add(k_)
+            out.append(v_)
+    return out
 
 
 def find_tool(name, settings=None):
